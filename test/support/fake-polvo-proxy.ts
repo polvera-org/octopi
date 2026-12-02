@@ -31,6 +31,12 @@ export interface RecordedProxyRequest {
 	status: number;
 }
 
+export interface ToolCallResult {
+	content?: Array<Record<string, unknown>>;
+	structuredContent?: unknown;
+	isError?: boolean;
+}
+
 export interface RecordedToolCall {
 	name: string;
 	arguments: Record<string, unknown>;
@@ -90,9 +96,17 @@ export class FakePolvoProxy {
 	waitPendingRounds = 1;
 	/** Delay before answering each `wait`, like the real proxy holding a call. */
 	waitDelayMs = 0;
-	private readonly tools: ProxyTool[];
+	/** HTTP statuses answered to the next requests (one per request), before any routing. */
+	readonly failWith: number[] = [];
+	/** Number of upcoming requests whose connection is destroyed without an answer. */
+	dropConnections = 0;
+	/** Custom `tools/call` handlers; they take precedence over the built-in tools. */
+	readonly handlers = new Map<string, (args: Record<string, unknown>) => ToolCallResult>();
+	/** Optional `note` carried by pending answers. */
+	pendingNote: string | undefined;
+	private readonly tools: unknown[];
 
-	constructor(tools: ProxyTool[] = POLVO_TOOLS) {
+	constructor(tools: unknown[] = POLVO_TOOLS) {
 		this.tools = tools;
 		this.server = createServer((req, res) => {
 			const chunks: Buffer[] = [];
@@ -106,6 +120,18 @@ export class FakePolvoProxy {
 					status: 0,
 				};
 				this.requests.push(record);
+				if (this.dropConnections > 0) {
+					this.dropConnections--;
+					req.socket.destroy();
+					return;
+				}
+				const status = this.failWith.shift();
+				if (status !== undefined) {
+					record.status = status;
+					res.writeHead(status, { "content-type": "application/json" });
+					res.end(JSON.stringify({ error: `injected ${status}` }));
+					return;
+				}
 				this.handle(req.method ?? "", req.url ?? "", req.headers, raw, record, res);
 			});
 		});
@@ -182,6 +208,8 @@ export class FakePolvoProxy {
 				const name = String(rpc.params?.name ?? "");
 				const args = (rpc.params?.arguments ?? {}) as Record<string, unknown>;
 				this.toolCalls.push({ name, arguments: args });
+				const custom = this.handlers.get(name);
+				if (custom) return ok(custom(args));
 				if (name === "wait" && this.waitDelayMs > 0) {
 					setTimeout(() => ok(this.callTool(name, args)), this.waitDelayMs);
 					return;
@@ -193,7 +221,7 @@ export class FakePolvoProxy {
 		}
 	}
 
-	private callTool(name: string, args: Record<string, unknown>): { content: Array<{ type: "text"; text: string }>; isError?: true } {
+	private callTool(name: string, args: Record<string, unknown>): ToolCallResult {
 		const text = (t: string, isError = false) => ({
 			content: [{ type: "text" as const, text: t }],
 			...(isError ? { isError: true as const } : {}),
@@ -203,18 +231,22 @@ export class FakePolvoProxy {
 				return text(`results for "${String(args.query)}": example.org/one, example.org/two`);
 			case "delegate":
 				this.waitCounts.set("h1", 0);
-				return text(JSON.stringify({ status: "pending", handle: "h1" }));
+				return text(JSON.stringify(this.pendingOf("h1")));
 			case "wait": {
 				const handle = String(args.handle);
 				const seen = this.waitCounts.get(handle);
 				if (seen === undefined) return text(`unknown handle: ${handle}`, true);
 				this.waitCounts.set(handle, seen + 1);
-				if (seen < this.waitPendingRounds) return text(JSON.stringify({ status: "pending", handle }));
+				if (seen < this.waitPendingRounds) return text(JSON.stringify(this.pendingOf(handle)));
 				this.waitCounts.delete(handle);
 				return text(DELEGATE_FINAL_TEXT);
 			}
 			default:
 				return text(`unknown tool: ${name}`, true);
 		}
+	}
+
+	private pendingOf(handle: string): { status: "pending"; handle: string; note?: string } {
+		return { status: "pending", handle, ...(this.pendingNote === undefined ? {} : { note: this.pendingNote }) };
 	}
 }
