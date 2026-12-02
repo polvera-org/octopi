@@ -1,6 +1,6 @@
 import { afterEach, beforeEach } from "vitest";
-import { FakeLlmServer } from "../spike/fake-llm.ts";
-import { FakePolvoProxy } from "../spike/fake-polvo-proxy.ts";
+import { FakeLlmServer } from "../support/fake-llm.ts";
+import { FakePolvoProxy } from "../support/fake-polvo-proxy.ts";
 import {
 	ISOLATION_FLAGS,
 	MODEL_ARGS,
@@ -9,7 +9,7 @@ import {
 	type RpcRecord,
 	Sandbox,
 	writeModelProxyConfig,
-} from "../spike/rpc-harness.ts";
+} from "../support/pi-rpc.ts";
 
 export const RUN_TOKEN = "run-token-0123456789abcdef";
 

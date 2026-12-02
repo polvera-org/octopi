@@ -3,7 +3,7 @@
  * contract, or assumptions #5 and #6 prove nothing. Pin that contract here.
  */
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { DELEGATE_FINAL_TEXT, FakePolvoProxy } from "../spike/fake-polvo-proxy.ts";
+import { DELEGATE_FINAL_TEXT, FakePolvoProxy } from "./support/fake-polvo-proxy.ts";
 
 const proxy = new FakePolvoProxy();
 beforeAll(() => proxy.start());

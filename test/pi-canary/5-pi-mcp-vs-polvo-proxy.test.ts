@@ -4,9 +4,9 @@
  * GET stream, no `Mcp-Session-Id`, JSON (not SSE) responses.
  */
 import { describe, expect, it } from "vitest";
-import { contentText } from "../spike/fake-llm.ts";
-import { DELEGATE_FINAL_TEXT } from "../spike/fake-polvo-proxy.ts";
-import type { UiRequest } from "../spike/rpc-harness.ts";
+import { contentText } from "../support/fake-llm.ts";
+import { DELEGATE_FINAL_TEXT } from "../support/fake-polvo-proxy.ts";
+import type { UiRequest } from "../support/pi-rpc.ts";
 import { ofType, useSpikeEnv } from "./helpers.ts";
 
 const env = useSpikeEnv();

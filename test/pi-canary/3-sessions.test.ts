@@ -7,8 +7,8 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { contentText, systemPromptOf } from "../spike/fake-llm.ts";
-import type { PiRpc } from "../spike/rpc-harness.ts";
+import { contentText, systemPromptOf } from "../support/fake-llm.ts";
+import type { PiRpc } from "../support/pi-rpc.ts";
 import { useSpikeEnv } from "./helpers.ts";
 
 const env = useSpikeEnv();

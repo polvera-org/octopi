@@ -15,9 +15,9 @@ import { fileURLToPath } from "node:url";
 import * as piSdk from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { contentText, FakeLlmServer, systemPromptOf } from "../../spike/fake-llm.ts";
-import { DELEGATE_FINAL_TEXT, FakePolvoProxy, POLVO_TOOLS } from "../../spike/fake-polvo-proxy.ts";
-import { ISOLATION_FLAGS, PiRpc, Sandbox, writeModelProxyConfig } from "../../spike/rpc-harness.ts";
+import { contentText, FakeLlmServer, systemPromptOf } from "../support/fake-llm.ts";
+import { DELEGATE_FINAL_TEXT, FakePolvoProxy, POLVO_TOOLS } from "../support/fake-polvo-proxy.ts";
+import { ISOLATION_FLAGS, PiRpc, Sandbox, writeModelProxyConfig } from "../support/pi-rpc.ts";
 import { FakeAnthropicServer } from "./fake-anthropic.ts";
 import {
 	bridgeExtension,

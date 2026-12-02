@@ -5,9 +5,9 @@
  * Schemas, and with the `wait(handle)` hold resolved inside a single call.
  */
 import { describe, expect, it } from "vitest";
-import { contentText } from "../spike/fake-llm.ts";
-import { DELEGATE_FINAL_TEXT, POLVO_TOOLS } from "../spike/fake-polvo-proxy.ts";
-import { BRIDGE_EXTENSION } from "../spike/rpc-harness.ts";
+import { contentText } from "../support/fake-llm.ts";
+import { DELEGATE_FINAL_TEXT, POLVO_TOOLS } from "../support/fake-polvo-proxy.ts";
+import { BRIDGE_EXTENSION } from "../support/pi-rpc.ts";
 import { ofType, useSpikeEnv } from "./helpers.ts";
 
 const env = useSpikeEnv();

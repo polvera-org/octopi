@@ -1,15 +1,28 @@
 {
   "name": "octopi",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "private": true,
-  "description": "Polvo's coding-agent harness built on the pi coding agent (Phase 0 spike).",
+  "description": "Polvo's coding-agent harness built on the pi coding agent.",
   "type": "module",
+  "bin": {
+    "octopi": "./dist/cli.js"
+  },
+  "exports": {
+    "./protocol": {
+      "types": "./dist/protocol/index.d.ts",
+      "import": "./dist/protocol/index.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
   "scripts": {
-    "test": "vitest run",
-    "typecheck": "tsc --noEmit -p tsconfig.json"
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test": "vitest run"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.7.0",

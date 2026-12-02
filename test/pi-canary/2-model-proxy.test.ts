@@ -5,7 +5,7 @@
  * `pi.registerProvider` in the polvo-bridge extension.
  */
 import { describe, expect, it } from "vitest";
-import { BRIDGE_EXTENSION, ISOLATION_FLAGS, PiRpc } from "../spike/rpc-harness.ts";
+import { BRIDGE_EXTENSION, ISOLATION_FLAGS, PiRpc } from "../support/pi-rpc.ts";
 import { RUN_TOKEN, useSpikeEnv } from "./helpers.ts";
 
 const env = useSpikeEnv();

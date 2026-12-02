@@ -21,8 +21,8 @@ export const PI_CLI = join(
 	"bundle/cli.js",
 );
 
-export const SPIKE_DIR = dirname(fileURLToPath(import.meta.url));
-export const BRIDGE_EXTENSION = join(SPIKE_DIR, "extensions/polvo-bridge.ts");
+/** The Phase 0 env-driven bridge, loaded into `pi --mode rpc` via `-e` by the pi-canary tests. */
+export const BRIDGE_EXTENSION = join(dirname(fileURLToPath(import.meta.url)), "../pi-canary/extensions/polvo-bridge.ts");
 
 export type RpcRecord = { type: string; [key: string]: unknown };
 

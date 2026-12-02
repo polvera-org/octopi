@@ -20,7 +20,7 @@ import { fileURLToPath } from "node:url";
 import type * as PiSdk from "@earendil-works/pi-coding-agent";
 import type { AgentSession, AgentSessionEvent, ExtensionAPI, InlineExtension, SettingsManager } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
-import { pendingOf, PolvoProxyClient, textOf } from "../../spike/extensions/polvo-bridge.ts";
+import { pendingOf, PolvoProxyClient, textOf } from "../pi-canary/extensions/polvo-bridge.ts";
 
 export type PiSdkModule = typeof PiSdk;
 

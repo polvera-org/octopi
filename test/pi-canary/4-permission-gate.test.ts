@@ -7,8 +7,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { BRIDGE_EXTENSION, type UiRequest, type UiResponder } from "../spike/rpc-harness.ts";
-import { contentText } from "../spike/fake-llm.ts";
+import { BRIDGE_EXTENSION, type UiRequest, type UiResponder } from "../support/pi-rpc.ts";
+import { contentText } from "../support/fake-llm.ts";
 import { ofType, useSpikeEnv } from "./helpers.ts";
 
 const env = useSpikeEnv();
