@@ -347,6 +347,12 @@ describe("HarnessDiff extraction (P5)", () => {
 		expect(editRun({ path: "../sibling/c.ts", edits: [{ oldText: "x", newText: "y" }] }).frames.at(-1)).toMatchObject({ diff: [{ path: "/work/sibling/c.ts" }] });
 	});
 
+	it("does not throw on a malformed file:// path: the diff keeps the path as given", () => {
+		for (const path of ["file://remote-host/etc/passwd", "file://[bad", "file:///tmp/a%2Fb"]) {
+			expect(editRun({ path, edits: [{ oldText: "x", newText: "y" }] }).frames.at(-1)).toMatchObject({ diff: [{ path, oldText: "x", newText: "y" }] });
+		}
+	});
+
 	it("emits no diff for a failed edit (atomic failure) or a malformed input", () => {
 		expect(editRun({ path: "f.txt", edits: [{ oldText: "a", newText: "b" }] }, false).frames.at(-1)).not.toHaveProperty("diff");
 		expect(editRun({ path: "f.txt", edits: [{ oldText: 1, newText: "b" }] }).frames.at(-1)).not.toHaveProperty("diff");
@@ -536,6 +542,8 @@ describe("stepKindOf", () => {
 		["read", { path: "../../run/skills/tdd/SKILL.md" }, "skill"],
 		["read", { path: `${SKILLS}-other/x` }, "read"],
 		["read", undefined, "read"],
+		["read", { path: "file://remote-host/etc/passwd" }, "read"],
+		["read", { path: "file://[bad" }, "read"],
 		["grep", {}, "search"],
 		["find", {}, "search"],
 		["ls", {}, "search"],

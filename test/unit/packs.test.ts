@@ -373,6 +373,9 @@ interface CdpCall {
 class FakeCdp implements CdpClient {
 	readonly calls: CdpCall[] = [];
 	closed = 0;
+	private readonly listeners = new Set<{ method: string; fn: (params: Record<string, unknown>, sessionId: string | undefined) => void }>();
+	/** Page.navigate fires `Page.loadEventFired` for its session at once unless this is false (tests fire it by hand). */
+	autoLoad = true;
 	/** `Runtime.evaluate` answers by expression (first matching prefix), else `{}`. */
 	evals: Array<[RegExp, unknown]> = [];
 	overrides = new Map<string, (params: Record<string, unknown> | undefined) => unknown>();
@@ -390,6 +393,9 @@ class FakeCdp implements CdpClient {
 				return { data: PNG.toString("base64") };
 			case "Page.getLayoutMetrics":
 				return { cssContentSize: { width: 1280, height: 40_000 } };
+			case "Page.navigate":
+				if (this.autoLoad) queueMicrotask(() => this.fire("Page.loadEventFired", sessionId));
+				return { frameId: "F1", loaderId: "L1" };
 			case "Runtime.evaluate": {
 				const expr = String(params?.expression);
 				const hit = this.evals.find(([re]) => re.test(expr));
@@ -404,6 +410,20 @@ class FakeCdp implements CdpClient {
 		}
 	}
 
+	on(method: string, fn: (params: Record<string, unknown>, sessionId: string | undefined) => void): () => void {
+		const l = { method, fn };
+		this.listeners.add(l);
+		return () => this.listeners.delete(l);
+	}
+
+	fire(method: string, sessionId: string | undefined, params: Record<string, unknown> = {}): void {
+		for (const l of [...this.listeners]) if (l.method === method) l.fn(params, sessionId);
+	}
+
+	listening(method: string): number {
+		return [...this.listeners].filter((l) => l.method === method).length;
+	}
+
 	close(): void {
 		this.closed++;
 	}
@@ -413,7 +433,7 @@ class FakeCdp implements CdpClient {
 	}
 }
 
-function browserHarness() {
+function browserHarness(deps: { navigationTimeoutMs?: number } = {}) {
 	const cdp = new FakeCdp();
 	let connects = 0;
 	let closes = 0;
@@ -422,6 +442,7 @@ function browserHarness() {
 			connects++;
 			return { client: cdp, close: async () => void closes++ };
 		},
+		...deps,
 	});
 	const tools = toolsOf(pack);
 	return { cdp, pack, tools, connects: () => connects, closes: () => closes };
@@ -459,6 +480,78 @@ describe("browser pack", () => {
 		expect(h.connects()).toBe(0);
 		h.cdp.overrides.set("Page.navigate", () => ({ errorText: "net::ERR_NAME_NOT_RESOLVED" }));
 		await expect(call(h.tools.get("browser_navigate"), { url: "https://nowhere.test" })).rejects.toThrow("cannot open https://nowhere.test/: net::ERR_NAME_NOT_RESOLVED");
+	});
+
+	// Vero review: polling `document.readyState` right after Page.navigate saw the old document's "complete".
+	it("navigate waits for this tab's Page.loadEventFired before reading the page, without polling readyState", async () => {
+		const h = browserHarness();
+		h.cdp.autoLoad = false;
+		let settled = false;
+		const p = call(h.tools.get("browser_navigate"), { url: "https://example.test" }).finally(() => (settled = true));
+		while (!h.cdp.methods().includes("Page.navigate")) await new Promise((r) => setTimeout(r, 1));
+		await new Promise((r) => setTimeout(r, 30));
+		h.cdp.fire("Page.loadEventFired", "OTHER-SESSION");
+		h.cdp.fire("Page.frameNavigated", "S1");
+		await new Promise((r) => setTimeout(r, 30));
+		expect(settled).toBe(false);
+		expect(h.cdp.calls.filter((c) => c.method === "Runtime.evaluate")).toEqual([]);
+		h.cdp.fire("Page.loadEventFired", "S1");
+		expect((await p).content).toEqual([{ type: "text", text: "Opened https://example.test/ — Example" }]);
+		expect(h.cdp.calls.filter((c) => c.method === "Runtime.evaluate").map((c) => c.params!.expression)).not.toContain("document.readyState");
+		expect(h.cdp.methods().filter((m) => m === "Page.enable")).toHaveLength(1);
+		expect(h.cdp.listening("Page.loadEventFired")).toBe(0);
+	});
+
+	it("navigate does not wait for a load event after a same-document navigation (no loaderId)", async () => {
+		const h = browserHarness();
+		h.cdp.overrides.set("Page.navigate", () => ({ frameId: "F1" }));
+		await call(h.tools.get("browser_navigate"), { url: "https://example.test/#part" });
+		expect(h.cdp.listening("Page.loadEventFired")).toBe(0);
+	});
+
+	it("navigate carries on when the page never fires load (timeout)", async () => {
+		const h = browserHarness({ navigationTimeoutMs: 50 });
+		h.cdp.autoLoad = false;
+		const started = Date.now();
+		expect((await call(h.tools.get("browser_navigate"), { url: "https://slow.test" })).content[0]!.text).toBe("Opened https://example.test/ — Example");
+		expect(Date.now() - started).toBeGreaterThanOrEqual(45);
+		expect(h.cdp.listening("Page.loadEventFired")).toBe(0);
+	});
+
+	it("navigate retries reading the page while a redirect destroys the execution context", async () => {
+		const h = browserHarness();
+		let fails = 2;
+		h.cdp.overrides.set("Runtime.evaluate", (params) => {
+			if (String(params?.expression).includes("document.title") && fails-- > 0) throw new Error("Runtime.evaluate: Execution context was destroyed.");
+			return { result: { value: { title: "After", url: "https://example.test/next" } } };
+		});
+		expect((await call(h.tools.get("browser_navigate"), { url: "https://example.test" })).content[0]!.text).toBe("Opened https://example.test/next — After");
+		expect(h.cdp.calls.filter((c) => c.method === "Runtime.evaluate")).toHaveLength(3);
+	});
+
+	it("navigate gives up on a context that keeps being destroyed, and does not retry other errors", async () => {
+		const h = browserHarness();
+		h.cdp.overrides.set("Runtime.evaluate", () => {
+			throw new Error("Runtime.evaluate: Execution context was destroyed.");
+		});
+		await expect(call(h.tools.get("browser_navigate"), { url: "https://example.test" })).rejects.toThrow("Execution context was destroyed");
+		const other = browserHarness();
+		other.cdp.overrides.set("Runtime.evaluate", () => {
+			throw new Error("Runtime.evaluate: Target closed");
+		});
+		await expect(call(other.tools.get("browser_navigate"), { url: "https://example.test" })).rejects.toThrow("Target closed");
+		expect(other.cdp.calls.filter((c) => c.method === "Runtime.evaluate")).toHaveLength(1);
+	});
+
+	it("an abort while waiting for the load event rejects and stops listening", async () => {
+		const h = browserHarness();
+		h.cdp.autoLoad = false;
+		const ac = new AbortController();
+		const p = call(h.tools.get("browser_navigate"), { url: "https://example.test" }, ac.signal);
+		while (!h.cdp.methods().includes("Page.navigate")) await new Promise((r) => setTimeout(r, 1));
+		ac.abort();
+		await expect(p).rejects.toThrow("cancelled");
+		expect(h.cdp.listening("Page.loadEventFired")).toBe(0);
 	});
 
 	it("screenshot returns a PNG image block; fullPage clips to the content size (capped)", async () => {
@@ -606,6 +699,41 @@ describe("browser pack over a real WebSocket (fake DevTools endpoint)", () => {
 		}
 	});
 
+	it("navigate completes on the Page.loadEventFired the endpoint sends for the tab's session", async () => {
+		const server = new FakeCdpServer((msg) => {
+			switch (msg.method) {
+				case "Target.createTarget":
+					return { result: { targetId: "T9" } };
+				case "Target.attachToTarget":
+					return { result: { sessionId: "S9" } };
+				case "Page.navigate":
+					return {
+						result: { frameId: "F9", loaderId: "L9" },
+						events: [
+							{ method: "Page.loadEventFired", params: { timestamp: 1 }, sessionId: "OTHER" },
+							{ method: "Page.loadEventFired", params: { timestamp: 2 }, sessionId: "S9" },
+						],
+					};
+				case "Runtime.evaluate":
+					return { result: { result: { value: { title: "Loaded", url: "http://127.0.0.1/" } } } };
+				default:
+					return { result: {} };
+			}
+		});
+		await server.start();
+		const pack = createBrowserPack({ navigationTimeoutMs: 5_000 });
+		try {
+			const tools = toolsOf(pack, packCtx({ options: { cdpUrl: server.httpUrl } }));
+			const started = Date.now();
+			expect((await call(tools.get("browser_navigate"), { url: "http://127.0.0.1/" })).content[0]!.text).toBe("Opened http://127.0.0.1/ — Loaded");
+			expect(Date.now() - started).toBeLessThan(4_000);
+			expect(server.received.filter((m) => m.method === "Runtime.evaluate").map((m) => m.params?.expression)).not.toContain("document.readyState");
+		} finally {
+			await pack.dispose!();
+			await server.stop();
+		}
+	});
+
 	it("reports an unreachable DevTools address and a bad ws:// URL clearly", async () => {
 		const closed = new FakeCdpServer(() => ({}));
 		await closed.start();
@@ -670,6 +798,35 @@ describe.skipIf(process.platform === "win32")("browser pack: starting a local br
 			await pack.dispose!();
 			expect(() => process.kill(pid, 0)).toThrow();
 			expect(existsSync(join(runDir, "browser-profile"))).toBe(false);
+		} finally {
+			await pack.dispose!();
+			await server.stop();
+		}
+	});
+	// Vero review: a pipe nobody reads fills up and blocks a chatty headless Chrome (macOS).
+	it("keeps draining the browser's stderr after DevTools is ready", async () => {
+		const server = new FakeCdpServer((msg) =>
+			msg.method === "Target.createTarget" ? { result: { targetId: "T" } } : msg.method === "Target.attachToTarget" ? { result: { sessionId: "S" } } : { result: { result: { value: "hi" } } },
+		);
+		await server.start();
+		const bin = mkdtempSync(join(base, "bin-"));
+		const runDir = mkdtempSync(join(base, "run-"));
+		const marker = join(runDir, "drained.txt");
+		// Announces DevTools, then writes 4 MiB to stderr (far beyond any pipe buffer) before it can mark itself done.
+		writeFileSync(
+			join(bin, "chromium"),
+			`#!/bin/sh\necho "DevTools listening on ${server.wsUrl}" >&2\nsleep 0.2\nhead -c 4194304 /dev/zero >&2\ntouch '${marker}'\nexec sleep 30\n`,
+		);
+		chmodSync(join(bin, "chromium"), 0o755);
+		delete process.env.OCTOPI_BROWSER_CDP_URL;
+		process.env.PATH = `${bin}:/usr/bin:/bin`;
+		const pack = createBrowserPack();
+		try {
+			const tools = toolsOf(pack, packCtx({ runDir }));
+			expect((await call(tools.get("browser_text"))).content[0]!.text).toBe("hi");
+			const deadline = Date.now() + 5_000;
+			while (!existsSync(marker) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+			expect(existsSync(marker)).toBe(true);
 		} finally {
 			await pack.dispose!();
 			await server.stop();

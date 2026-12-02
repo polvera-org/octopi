@@ -25,9 +25,13 @@ const LAUNCH_TIMEOUT_MS = 20_000;
 /** Chrome refuses captures taller than this. */
 const MAX_CAPTURE_HEIGHT = 16_384;
 
+export type CdpEventHandler = (params: Record<string, unknown>, sessionId: string | undefined) => void;
+
 export interface CdpClient {
 	/** Sends one command; rejects with the protocol error. `sessionId` targets an attached tab. */
 	send(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<any>;
+	/** Calls `handler` for every `method` event (from any session) until the returned function is called. */
+	on(method: string, handler: CdpEventHandler): () => void;
 	close(): void;
 }
 
@@ -42,6 +46,8 @@ export type CdpConnect = (ctx: PackContext) => Promise<BrowserConnection>;
 export interface BrowserPackDeps {
 	/** Injectable for tests; default `connectBrowser`. */
 	connect?: CdpConnect;
+	/** How long `browser_navigate` waits for the load event; default 15 s. */
+	navigationTimeoutMs?: number;
 }
 
 type Content = { type: "text"; text: string } | { type: "image"; data: string; mimeType: string };
@@ -50,6 +56,7 @@ const text = (t: string): Content => ({ type: "text", text: t });
 
 export function createBrowserPack(deps: BrowserPackDeps = {}): OctopiPack {
 	const connect = deps.connect ?? connectBrowser;
+	const navigationTimeoutMs = deps.navigationTimeoutMs ?? NAVIGATION_TIMEOUT_MS;
 	let conn: Promise<BrowserConnection> | undefined;
 	let tab: Promise<{ client: CdpClient; sessionId: string }> | undefined;
 	let ctxRef: PackContext | undefined;
@@ -79,6 +86,15 @@ export function createBrowserPack(deps: BrowserPackDeps = {}): OctopiPack {
 		const t = await abortable(tab, signal);
 		return {
 			send: (method: string, params: Record<string, unknown> = {}) => abortable(t.client.send(method, params, t.sessionId), signal),
+			/** Starts listening for this tab's next `method` event; `stop()` must be called. */
+			next(method: string): { fired: Promise<void>; stop(): void } {
+				let fire!: () => void;
+				const fired = new Promise<void>((r) => (fire = r));
+				const stop = t.client.on(method, (_params, sessionId) => {
+					if (sessionId === t.sessionId) fire();
+				});
+				return { fired, stop };
+			},
 			async evaluate(expression: string): Promise<unknown> {
 				const r = (await this.send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true })) as {
 					result?: { value?: unknown };
@@ -92,6 +108,23 @@ export function createBrowserPack(deps: BrowserPackDeps = {}): OctopiPack {
 	type Page = Awaited<ReturnType<typeof page>>;
 
 	const location = async (p: Page) => (await p.evaluate("({ title: document.title, url: location.href })")) as { title?: string; url?: string } | undefined;
+
+	/**
+	 * Navigates and waits for the tab's `Page.loadEventFired` (listening before
+	 * `Page.navigate`, so the old document's state is never mistaken for the new
+	 * one). A same-document navigation (no `loaderId`) fires no load event and is
+	 * not waited for; a page that never finishes loading is used as it is after the timeout.
+	 */
+	const navigate = async (p: Page, url: string, signal: AbortSignal | undefined) => {
+		const load = p.next("Page.loadEventFired");
+		try {
+			const r = (await p.send("Page.navigate", { url })) as { errorText?: string; loaderId?: string };
+			if (r.errorText) throw new Error(`cannot open ${url}: ${r.errorText}`);
+			if (r.loaderId !== undefined) await abortable(withTimeout(load.fired, navigationTimeoutMs), signal);
+		} finally {
+			load.stop();
+		}
+	};
 
 	const elementCenter = async (p: Page, selector: string): Promise<{ x: number; y: number }> => {
 		const at = (await p.evaluate(
@@ -130,10 +163,9 @@ export function createBrowserPack(deps: BrowserPackDeps = {}): OctopiPack {
 						async execute(_id: string, params: { url: string }, signal: AbortSignal | undefined) {
 							const url = checkUrl(params.url);
 							const p = await page(signal);
-							const r = (await p.send("Page.navigate", { url })) as { errorText?: string };
-							if (r.errorText) throw new Error(`cannot open ${url}: ${r.errorText}`);
-							await waitForLoad(p, signal);
-							const here = await location(p);
+							await navigate(p, url, signal);
+							// A script redirect right after load can swap the document under us: retry briefly.
+							const here = await retryTransient(() => location(p), signal);
 							return ok(text(`Opened ${here?.url ?? url}${here?.title ? ` — ${here.title}` : ""}`));
 						},
 					},
@@ -272,13 +304,27 @@ function checkUrl(raw: string): string {
 	return url.href;
 }
 
-async function waitForLoad(p: { evaluate(e: string): Promise<unknown> }, signal: AbortSignal | undefined): Promise<void> {
-	const deadline = Date.now() + NAVIGATION_TIMEOUT_MS;
-	while (Date.now() < deadline) {
-		if ((await p.evaluate("document.readyState")) === "complete") return;
-		await abortable(new Promise((r) => setTimeout(r, 100)), signal);
+/** Resolves when `promise` does, or after `ms`, whichever is first. */
+function withTimeout(promise: Promise<void>, ms: number): Promise<void> {
+	let timer: NodeJS.Timeout | undefined;
+	const timeout = new Promise<void>((r) => (timer = setTimeout(r, ms)));
+	return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+const TRANSIENT_CONTEXT_ERROR = /Execution context was destroyed|Cannot find context with specified id/;
+const TRANSIENT_ATTEMPTS = 5;
+const TRANSIENT_DELAY_MS = 100;
+
+/** Runs `fn`, retrying a few times while the page's execution context is being replaced. */
+async function retryTransient<T>(fn: () => Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+	for (let attempt = 1; ; attempt++) {
+		try {
+			return await fn();
+		} catch (err) {
+			if (attempt >= TRANSIENT_ATTEMPTS || !TRANSIENT_CONTEXT_ERROR.test((err as Error).message)) throw err;
+			await abortable(new Promise((r) => setTimeout(r, TRANSIENT_DELAY_MS)), signal);
+		}
 	}
-	// A page that never finishes loading is still usable: carry on with what is there.
 }
 
 function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
@@ -361,6 +407,8 @@ export async function connectBrowser(ctx: PackContext): Promise<BrowserConnectio
 	};
 	try {
 		const ws = await devToolsUrlFromStderr(child);
+		// Keep reading stderr: a full pipe would block a chatty browser (headless Chrome on macOS).
+		child.stderr?.resume();
 		const client = await WsCdpClient.connect(ws);
 		return {
 			client,
@@ -424,11 +472,12 @@ async function killChild(child: ChildProcess): Promise<void> {
 	clearTimeout(timer);
 }
 
-/** A minimal CDP client over Node's built-in `WebSocket` (commands only; events are ignored). */
+/** A minimal CDP client over Node's built-in `WebSocket`: commands, and events for those who listen. */
 export class WsCdpClient implements CdpClient {
 	private readonly ws: WebSocket;
 	private nextId = 1;
 	private readonly pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void; method: string }>();
+	private readonly listeners = new Map<string, Set<CdpEventHandler>>();
 
 	private constructor(ws: WebSocket) {
 		this.ws = ws;
@@ -463,24 +512,45 @@ export class WsCdpClient implements CdpClient {
 		});
 	}
 
+	on(method: string, handler: CdpEventHandler): () => void {
+		let set = this.listeners.get(method);
+		if (!set) this.listeners.set(method, (set = new Set()));
+		set.add(handler);
+		return () => {
+			set.delete(handler);
+			if (set.size === 0 && this.listeners.get(method) === set) this.listeners.delete(method);
+		};
+	}
+
 	close(): void {
 		this.failAll(new Error("the browser connection closed"));
+		this.listeners.clear();
 		this.ws.close();
 	}
 
 	private onMessage(data: unknown): void {
-		let msg: { id?: number; result?: unknown; error?: { message?: string } };
+		let msg: { id?: number; method?: unknown; params?: unknown; sessionId?: unknown; result?: unknown; error?: { message?: string } };
 		try {
 			msg = JSON.parse(typeof data === "string" ? data : Buffer.from(data as ArrayBuffer).toString("utf8"));
 		} catch {
 			return;
 		}
-		if (typeof msg.id !== "number") return;
+		if (typeof msg.id !== "number") {
+			if (typeof msg.method === "string") this.emit(msg.method, msg.params, msg.sessionId);
+			return;
+		}
 		const p = this.pending.get(msg.id);
 		if (!p) return;
 		this.pending.delete(msg.id);
 		if (msg.error) p.reject(new Error(`${p.method}: ${msg.error.message ?? "protocol error"}`));
 		else p.resolve(msg.result ?? {});
+	}
+
+	private emit(method: string, params: unknown, sessionId: unknown): void {
+		const set = this.listeners.get(method);
+		if (!set) return;
+		const p = typeof params === "object" && params !== null ? (params as Record<string, unknown>) : {};
+		for (const handler of [...set]) handler(p, typeof sessionId === "string" ? sessionId : undefined);
 	}
 
 	private failAll(err: Error): void {

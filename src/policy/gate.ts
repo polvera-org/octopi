@@ -85,6 +85,7 @@ export function createGate(opts: GateOptions): Gate {
 			untrustedSafe: cls?.untrustedSafe ?? false,
 			approval: cls?.approval ?? "never",
 			protectedWrite: undefined,
+			unresolvedWrite: undefined,
 			outsideRoots: undefined,
 			readOnlyRootWrite: undefined,
 		};
@@ -92,9 +93,10 @@ export function createGate(opts: GateOptions): Gate {
 		let writeTarget: string | undefined;
 		for (const use of cls?.paths ?? []) {
 			const abs = use.access === "read" ? resolveReadToolPath(use.path, opts.cwd, opts.home) : resolveToolPath(use.path, opts.cwd, opts.home);
-			const real = realPath(abs);
-			if (use.access === "write") writeTarget = abs;
+			const real = abs === null ? null : realPath(abs);
+			if (use.access === "write" && abs !== null) writeTarget = abs;
 			if (real === null) {
+				if (use.access === "write") facts.unresolvedWrite ??= use.path;
 				facts.outsideRoots ??= use.path;
 				continue;
 			}

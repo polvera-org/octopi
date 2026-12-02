@@ -13,9 +13,9 @@
  */
 import { createInterface } from "node:readline";
 import type { PermissionDecision, PermissionRequest } from "../policy/broker.ts";
-import { encodeFrame } from "../protocol/codec.ts";
 import type { OutboundFrame } from "../protocol/types.ts";
 import type { Host, InitSecrets } from "./host.ts";
+import { encodeOutboundFrame } from "./jsonl-host.ts";
 import type { Redactor } from "./redact.ts";
 
 export type TtyPrompt = (question: string, signal: AbortSignal) => Promise<string | undefined>;
@@ -75,7 +75,7 @@ export class TtyHost implements Host {
 		if (safe.type === "conversation") this.conversationId = safe.id;
 		if (safe.type === "cost") this.costMicrousd += safe.microusd;
 		if (this.opts.mode === "jsonl") {
-			this.opts.out(encodeFrame(safe));
+			this.opts.out(encodeOutboundFrame(safe));
 			return;
 		}
 		switch (safe.type) {

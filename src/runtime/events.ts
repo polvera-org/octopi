@@ -271,7 +271,8 @@ export function stepKindOf(
 	switch (name) {
 		case "read": {
 			const path = isRecord(input) && typeof input.path === "string" ? input.path : undefined;
-			if (path !== undefined && opts.skillsDir !== undefined && isWithin(opts.skillsDir, resolveToolPath(path, opts.cwd))) return "skill";
+			const abs = path === undefined ? null : resolveToolPath(path, opts.cwd);
+			if (abs !== null && opts.skillsDir !== undefined && isWithin(opts.skillsDir, abs)) return "skill";
 			return "read";
 		}
 		case "grep":
@@ -361,9 +362,10 @@ function diffOf(name: string, callId: string, env: MapperEnv): HarnessDiff[] | u
 	);
 }
 
-/** Workspace-relative when inside `cwd`, else absolute. */
+/** Workspace-relative when inside `cwd`, else absolute; as given when it does not resolve (malformed `file://`). */
 function displayPath(path: string, cwd: string): string {
 	const abs = resolveToolPath(path, cwd);
+	if (abs === null) return path;
 	if (!isWithin(cwd, abs) || abs === cwd) return abs;
 	const rel = relative(cwd, abs);
 	return isAbsolute(rel) ? abs : rel;

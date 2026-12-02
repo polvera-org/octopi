@@ -10,7 +10,7 @@ Runs two ways from one binary:
 
 ## Install (macOS & Linux)
 
-Requires **Node.js >= 22.19** and **git** (`pnpm` is used if installed; otherwise Corepack or `npx pnpm`).
+Requires **Node.js >= 22.19** and **git** (`pnpm` 9 or newer is used if installed; otherwise Corepack or `npx pnpm`).
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/polvera-org/octopi/main/install.sh | bash
@@ -19,7 +19,7 @@ curl -fsSL https://raw.githubusercontent.com/polvera-org/octopi/main/install.sh 
 To install from a specific branch (e.g. a PR branch before merge):
 
 ```bash
-OCTOPI_REF=<branch> curl -fsSL https://raw.githubusercontent.com/polvera-org/octopi/<branch>/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/polvera-org/octopi/<branch>/install.sh | OCTOPI_REF=<branch> bash
 ```
 
 This clones/updates `octopi` into `~/.octopi/app`, builds `dist/`, links `~/.local/bin/octopi`, and verifies `octopi probe --json`. Re-run the same command to update.
@@ -36,11 +36,15 @@ rm -rf ~/.octopi/app ~/.local/bin/octopi
 
 ## Quickstart
 
-Set a provider API key — or skip this and run `/login` inside the TUI:
+Set a provider API key:
 
 ```bash
 export ANTHROPIC_API_KEY=...   # or OPENAI_API_KEY, GEMINI_API_KEY, OPENROUTER_API_KEY
 ```
+
+Credentials, by mode:
+- **Interactive TUI (`octopi`):** an API key from the environment, or run `/login` inside the TUI to save OAuth or API credentials in `~/.octopi/agent`.
+- **One-shot CLI (`octopi exec`):** an API key from the environment, or a custom endpoint from `--model-config <file>` or `~/.octopi/agent/models.json`. `/login` credentials are for the TUI only.
 
 ### Interactive TUI (default)
 

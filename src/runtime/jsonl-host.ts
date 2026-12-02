@@ -78,19 +78,7 @@ export class JsonlHost implements Host {
 
 	emit(frame: OutboundFrame): void {
 		if (this.closed) return;
-		const safe = this.opts.redactor.value(frame);
-		let line: string;
-		try {
-			line = encodeFrame(safe);
-		} catch (err) {
-			if (!(err instanceof FrameError)) throw err;
-			try {
-				line = encodeFrame(shrink(safe));
-			} catch {
-				line = encodeFrame({ type: "log", level: "warn", code: "frame_dropped", message: `a ${frame.type} frame could not be encoded: ${err.message}` });
-			}
-		}
-		this.opts.write(line);
+		this.opts.write(encodeOutboundFrame(this.opts.redactor.value(frame)));
 	}
 
 	askPermission(req: PermissionRequest, signal?: AbortSignal): Promise<PermissionDecision> {
@@ -218,6 +206,23 @@ function isDecision(v: unknown): v is PermissionDecision["decision"] {
 
 function isRecord(v: unknown): v is Record<string, unknown> {
 	return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+/**
+ * One `octopi/1` line for an (already redacted) outbound frame. A frame too big
+ * to encode is retried shrunk, else replaced by a `frame_dropped` warning: emit never throws on size.
+ */
+export function encodeOutboundFrame(frame: OutboundFrame): string {
+	try {
+		return encodeFrame(frame);
+	} catch (err) {
+		if (!(err instanceof FrameError)) throw err;
+		try {
+			return encodeFrame(shrink(frame));
+		} catch {
+			return encodeFrame({ type: "log", level: "warn", code: "frame_dropped", message: `a ${frame.type} frame could not be encoded: ${err.message}` });
+		}
+	}
 }
 
 /** Cuts the long free-text parts of a frame (keeping their tail) and drops tool input. */

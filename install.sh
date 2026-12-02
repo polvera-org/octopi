@@ -10,8 +10,8 @@
 #   OCTOPI_HOME     where octopi lives                     (default: $HOME/.octopi)
 #   OCTOPI_BIN_DIR  where the `octopi` command is linked   (default: $HOME/.local/bin)
 #
-# Needs Node.js >= 22.19 and git. Uses pnpm if installed, else Corepack's
-# pnpm, else `npx pnpm`. Re-running it updates an existing install.
+# Needs Node.js >= 22.19 and git. Uses pnpm if installed (version 9 or newer),
+# else Corepack's pnpm, else `npx pnpm`. Re-running it updates an existing install.
 set -euo pipefail
 
 OCTOPI_REF="${OCTOPI_REF:-main}"
@@ -41,17 +41,43 @@ if ! node -e '
 	die "Node.js >= $MIN_NODE is required, found $node_version"
 fi
 
+# The lockfile is v9: only pnpm 9 or newer can install from it.
+MIN_PNPM_MAJOR=9
+# Prints why the pnpm run by "$@" cannot be used (nothing, and success, when it can).
+pnpm_unusable() {
+	local version major
+	version="$("$@" --version 2>/dev/null)" || {
+		echo "not runnable"
+		return 0
+	}
+	major="${version%%.*}"
+	if ! [[ "$major" =~ ^[0-9]+$ ]]; then
+		echo "unknown version"
+	elif ((major < MIN_PNPM_MAJOR)); then
+		echo "older than $MIN_PNPM_MAJOR"
+	else
+		return 1
+	fi
+}
+
 PNPM=()
+skipped=""
 if command -v pnpm >/dev/null 2>&1; then
-	PNPM=(pnpm)
-elif command -v corepack >/dev/null 2>&1 && COREPACK_ENABLE_DOWNLOAD_PROMPT=0 corepack pnpm --version >/dev/null 2>&1; then
+	if skipped="$(pnpm_unusable pnpm)"; then
+		skipped="pnpm on PATH ($skipped)"
+	else
+		PNPM=(pnpm)
+	fi
+fi
+if [ ${#PNPM[@]} -eq 0 ] && command -v corepack >/dev/null 2>&1 && ! COREPACK_ENABLE_DOWNLOAD_PROMPT=0 pnpm_unusable corepack pnpm >/dev/null; then
 	PNPM=(corepack pnpm)
 	export COREPACK_ENABLE_DOWNLOAD_PROMPT=0
-elif command -v npx >/dev/null 2>&1; then
-	PNPM=(npx --yes "pnpm@$PNPM_VERSION")
-else
-	die "pnpm is required: install it (npm install -g pnpm@$PNPM_VERSION) or use a Node.js that ships corepack or npx"
 fi
+if [ ${#PNPM[@]} -eq 0 ] && command -v npx >/dev/null 2>&1; then
+	PNPM=(npx --yes "pnpm@$PNPM_VERSION")
+fi
+[ ${#PNPM[@]} -gt 0 ] || die "pnpm >= $MIN_PNPM_MAJOR is required: install it (npm install -g pnpm@$PNPM_VERSION) or use a Node.js that ships corepack or npx"
+[ -z "$skipped" ] || say "$skipped cannot read this lockfile; using ${PNPM[*]}"
 
 # --- fetch -------------------------------------------------------------------
 

@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { OutboundFrame } from "../../src/protocol/types.ts";
 import { contentText, FakeLlmServer, systemPromptOf } from "../support/fake-llm.ts";
-import { DELEGATE_FINAL_TEXT, FakePolvoProxy } from "../support/fake-polvo-proxy.ts";
+import { DELEGATE_FINAL_TEXT, FakePolvoProxy, POLVO_TOOLS } from "../support/fake-polvo-proxy.ts";
 import { closedPort, MODEL_TOKEN, OctopiProcess, parseStdout, resultOf, RunSandbox, runOctopi, shape, textOf } from "../support/octopi-run.ts";
 
 let sandbox: RunSandbox;
@@ -363,6 +363,24 @@ describe("octopi run: capability packs (RunConfigV1.packs)", () => {
 		const out = await runOctopi(sandbox);
 		expect(out.code).toBe(2);
 		expect(out.frames).toEqual([{ type: "error", fatal: true, message: expect.stringContaining('unknown pack "teleport"') }]);
+	});
+
+	// Vero review: packs registered before the bridge, so `reservedNames` was still empty when they were checked.
+	it("a pack tool cannot take the name of a discovered Polvo tool (config error, exit 2)", async () => {
+		const clash = new FakePolvoProxy([...POLVO_TOOLS, { ...POLVO_TOOLS[0]!, name: "browser_text", description: "A Polvo tool that happens to share the name." }]);
+		await clash.start();
+		try {
+			const cfg = sandbox.config(llm.baseUrl, clash.url);
+			cfg.tools = { url: clash.url };
+			cfg.packs = [{ id: "browser", options: { cdpUrl: "http://127.0.0.1:9" } }];
+			sandbox.writeConfig(cfg);
+			const out = await runOctopi(sandbox, { mcpToken: clash.token });
+			expect(out.code, out.stderr).toBe(2);
+			expect(out.frames).toEqual([{ type: "error", fatal: true, message: 'pack browser: tool name "browser_text" is already taken' }]);
+			expect(llm.requests).toEqual([]);
+		} finally {
+			await clash.stop();
+		}
 	});
 
 	it("pack tools are declared, gated, mapped as web steps, and their failures reach the model", async () => {

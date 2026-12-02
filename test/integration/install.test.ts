@@ -117,6 +117,32 @@ describe("install.sh", () => {
 		expect(r.stderr).toContain("no-such-ref is not a commit in");
 	});
 
+	// Vero review: a global pnpm older than 9 cannot read the v9 lockfile, so it must not be preferred.
+	it.each([
+		["8.15.9", "older than 9"],
+		["not-a-version", "unknown version"],
+	])("skips a global pnpm reporting %s and falls back to Corepack or npx", async (version, why) => {
+		const bin = mkdtempSync(join(base, "old-pnpm-"));
+		const calls = join(bin, "calls.txt");
+		writeFileSync(join(bin, "pnpm"), `#!/bin/sh\necho "$*" >> '${calls}'\n[ "$1" = --version ] && echo '${version}' && exit 0\nexit 1\n`);
+		chmodSync(join(bin, "pnpm"), 0o755);
+		// A bad ref stops the installer right after it has chosen its pnpm.
+		const r = await run("bash", [INSTALLER], installerEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, OCTOPI_REF: "no-such-ref", OCTOPI_HOME: join(base, "pnpm-home") }));
+		expect(r.code).toBe(1);
+		expect(r.stderr).toContain("no-such-ref is not a commit in");
+		expect(r.stdout).toMatch(new RegExp(`pnpm on PATH \\(${why}\\) cannot read this lockfile; using (corepack pnpm|npx --yes pnpm@10\\.30\\.3)`));
+		expect(readFileSync(calls, "utf8")).toBe("--version\n");
+	});
+
+	it("prefers a global pnpm 9 or newer", async () => {
+		const bin = mkdtempSync(join(base, "new-pnpm-"));
+		writeFileSync(join(bin, "pnpm"), "#!/bin/sh\n[ \"$1\" = --version ] && echo 9.0.0 && exit 0\nexit 1\n");
+		chmodSync(join(bin, "pnpm"), 0o755);
+		const r = await run("bash", [INSTALLER], installerEnv({ PATH: `${bin}:${process.env.PATH ?? ""}`, OCTOPI_REF: "no-such-ref", OCTOPI_HOME: join(base, "pnpm-home-2") }));
+		expect(r.code).toBe(1);
+		expect(r.stdout).not.toContain("cannot read this lockfile");
+	});
+
 	it("refuses a Node.js older than 22.19", async () => {
 		const bin = join(base, "old-node");
 		mkdirSync(bin, { recursive: true });

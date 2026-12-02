@@ -84,7 +84,7 @@ export async function execCommand(args: string[]): Promise<number> {
 		const cwd = realpathSync(process.cwd());
 		const agentDir = resolveAgentDir(values["agent-dir"]);
 		const sessionDir = join(agentDir, "exec-sessions");
-		const model = chooseModel(values);
+		const model = chooseModel(values, process.env, agentDir);
 		const packs = selectPacks(values);
 		const conversationId = values.session ?? (values.continue ? latestSession(sessionDir, cwd) : null);
 		if (values.continue && conversationId === null) process.stderr.write("octopi: no earlier conversation in this folder; starting a new one\n");

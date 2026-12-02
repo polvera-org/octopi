@@ -34,6 +34,8 @@ beforeAll(() => {
 	symlinkSync(join(outside, "created-by-write.txt"), join(work, "dangling.txt"));
 	symlinkSync(join(work, "loop-b"), join(work, "loop-a"));
 	symlinkSync(join(work, "loop-a"), join(work, "loop-b"));
+	symlinkSync(join(work, "protected", "loop-d"), join(work, "protected", "loop-c"));
+	symlinkSync(join(work, "protected", "loop-c"), join(work, "protected", "loop-d"));
 });
 
 afterAll(() => rmSync(base, { recursive: true, force: true }));
@@ -284,11 +286,70 @@ describe("gate behaviour", () => {
 			for (const tool of ["read", "write"]) {
 				const r = await h.call(tool, { path, content: "" });
 				if (r?.block) continue;
-				const real = realPath(resolveToolPath(path, work, base));
+				const abs = resolveToolPath(path, work, base);
+				const real = abs === null ? null : realPath(abs);
 				expect(real, `${tool} ${path}`).not.toBeNull();
 				expect(roots.some((root) => isWithin(root, real!)), `${tool} ${path} → ${real}`).toBe(true);
 			}
 		}
+	});
+});
+
+// Vero review: a write whose real path cannot be proven disjoint from `protectedPaths` slipped through under autonomy.
+describe("protected paths hold under autonomy", () => {
+	const deep = (n: number) => Array.from({ length: n }, (_, i) => `d${i}`).join("/");
+
+	it("realPath resolves a 45-level nonexistent path (only symlink hops count toward the limit)", () => {
+		expect(realPath(join(work, "protected", deep(45), "x.txt"))).toBe(join(work, "protected", deep(45), "x.txt"));
+		expect(realPath(join(work, "escape", deep(45)))).toBe(join(outside, deep(45)));
+	});
+
+	it.each([
+		["45-level nonexistent path under a protected dir", () => `protected/${deep(45)}/x.txt`],
+		["45-level nonexistent path under the protected run dir (absolute)", () => join(run, deep(45), "octopi-run.json")],
+		["symlink loop under a protected dir", () => "protected/loop-c"],
+		["child of a symlink loop under a protected dir", () => "protected/loop-c/child.txt"],
+		["symlink loop inside a root", () => "loop-a"],
+		["child of a symlink loop inside a root", () => "loop-a/child.txt"],
+		["malformed file:// URL (remote host)", () => "file://remote-host/etc/passwd"],
+		["malformed file:// URL (encoded slash)", () => "file:///tmp/a%2Fb"],
+		["malformed file:// URL (unparseable)", () => "file://[bad"],
+	])("write: %s → deny [autonomy:true]", async (_row, path) => {
+		for (const tool of ["write", "edit", "save_shot"]) {
+			const input = tool === "save_shot" ? { to: path() } : { path: path(), content: "", edits: [] };
+			const h = harness(policy({ autonomy: true }));
+			const r = await h.call(tool, input, "w");
+			expect(r?.block, `${tool} ${path()}`).toBe(true);
+			expect(h.asks).toEqual([]);
+			expect(h.events.map((e) => e.type)).toEqual(["gate_start", "gate_verdict"]);
+		}
+	});
+
+	it("names the unresolvable path in the deny reason", async () => {
+		const h = harness(policy({ autonomy: true }));
+		expect(await h.call("write", { path: "loop-a", content: "" }, "w")).toEqual({
+			block: true,
+			reason: "unresolvable path: write may not modify loop-a (it cannot be resolved)",
+		});
+	});
+
+	it("a 45-level nonexistent path inside a root is still writable", async () => {
+		expect(await harness(policy()).outcome("write", { path: `src/${deep(45)}/x.txt`, content: "" })).toBe("allow");
+	});
+
+	it("a malformed file:// read does not throw: it is outside the run's folders", async () => {
+		const h = harness(policy());
+		expect(await h.outcome("read", { path: "file://remote-host/etc/passwd" })).toBe("ask");
+		expect(h.asks[0]?.reason).toBe("file://remote-host/etc/passwd is outside the run's folders");
+		expect(await harness(policy({ profile: "untrusted" })).outcome("read", { path: "file://remote-host/etc/passwd" })).toBe("deny");
+	});
+
+	it("resolveToolPath returns null for malformed file:// URLs and resolves valid ones", () => {
+		expect(resolveToolPath("file://remote-host/etc/passwd", work)).toBeNull();
+		expect(resolveToolPath("file://[bad", work)).toBeNull();
+		expect(resolveToolPath("file:///tmp/a%2Fb", work)).toBeNull();
+		expect(resolveToolPath("file:///tmp/x.txt", work)).toBe("/tmp/x.txt");
+		expect(resolveToolPath("file://localhost/tmp/x.txt", work)).toBe("/tmp/x.txt");
 	});
 });
 

@@ -46,6 +46,37 @@ describe("chooseModel", () => {
 	});
 });
 
+// Vero review: `octopi exec` ignored the owner's custom endpoints in <agentDir>/models.json.
+describe("chooseModel with the agent dir's models.json", () => {
+	const local = { ...openRouterSpec("x"), provider: "local", id: "tuned", baseUrl: "http://127.0.0.1:1/v1", auth: { kind: "none" } };
+	const agentDir = (models: unknown) => {
+		const dir = mkdtempSync(join(base, "agent-"));
+		if (models !== undefined) writeFileSync(join(dir, "models.json"), typeof models === "string" ? models : JSON.stringify(models));
+		return dir;
+	};
+
+	it("--model finds a custom endpoint from models.json", () => {
+		expect(chooseModel({ model: "local/tuned" }, {}, agentDir({ models: [local] }))).toEqual(local);
+		expect(() => chooseModel({ model: "local/tuned" }, {}, agentDir(undefined))).toThrow(/unknown model local\/tuned/);
+	});
+
+	it("uses the models.json default, a keyless endpoint, without any API key", () => {
+		expect(chooseModel({}, {}, agentDir({ default: "local/tuned", models: [local] }))).toEqual(local);
+	});
+
+	it("applies overrides of catalog models", () => {
+		const dir = agentDir({ models: [{ provider: "anthropic", id: "claude-opus-5-5", baseUrl: "https://gateway.test/v1" }] });
+		expect(chooseModel({}, { ANTHROPIC_API_KEY: "k" }, dir)).toMatchObject({ id: "claude-opus-5-5", baseUrl: "https://gateway.test/v1" });
+	});
+
+	it("a missing models.json changes nothing; an invalid one is a usage error naming the file", () => {
+		expect(chooseModel({}, { ANTHROPIC_API_KEY: "k" }, agentDir(undefined))).toMatchObject({ id: "claude-opus-5-5" });
+		const bad = agentDir("{ nope");
+		expect(() => chooseModel({}, { ANTHROPIC_API_KEY: "k" }, bad)).toThrow(UsageError);
+		expect(() => chooseModel({}, { ANTHROPIC_API_KEY: "k" }, bad)).toThrow(join(bad, "models.json"));
+	});
+});
+
 describe("selectPacks / standalonePolicy / resolveAgentDir", () => {
 	it("selects packs", () => {
 		expect(selectPacks({}, "darwin")).toEqual(["desktop", "browser"]);
@@ -166,6 +197,22 @@ describe("TtyHost", () => {
 		const t = ttyHost({ mode: "jsonl", redactor });
 		t.host.emit({ type: "text", messageId: "m", text: "key sk-secret-value-123456", delta: true });
 		expect(t.out()).toBe(`${JSON.stringify({ type: "text", messageId: "m", text: "key [redacted]", delta: true })}\n`);
+	});
+
+	// Vero review: an oversize frame threw out of `emit` in `--events jsonl` mode.
+	it("jsonl mode shrinks an oversize frame like octopi run, and drops what cannot be shrunk", () => {
+		const t = ttyHost({ mode: "jsonl" });
+		const huge = "a".repeat(9 * 1024 * 1024);
+		expect(() => t.host.emit({ type: "tool", phase: "end", callId: "c", ok: true, output: { text: `${huge}tail` } })).not.toThrow();
+		const shrunk = JSON.parse(t.out()) as { output: { text: string } };
+		expect(shrunk.output.text.startsWith("…[truncated]")).toBe(true);
+		expect(shrunk.output.text.endsWith("tail")).toBe(true);
+		expect(t.out().length).toBeLessThan(2 * 1024 * 1024);
+
+		const d = ttyHost({ mode: "jsonl" });
+		// shrink() cuts text, message and output but not a summary: this one stays too big.
+		expect(() => d.host.emit({ type: "permission_request", id: "r", toolCallId: "c", tool: "x", summary: "s".repeat(9 * 1024 * 1024), reason: "r" })).not.toThrow();
+		expect(JSON.parse(d.out())).toMatchObject({ type: "log", level: "warn", code: "frame_dropped" });
 	});
 
 	it("denies approvals when there is no terminal", async () => {

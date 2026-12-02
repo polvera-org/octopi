@@ -15,7 +15,14 @@ export interface CdpMessage {
 	sessionId?: string;
 }
 
-export type CdpHandler = (msg: CdpMessage) => { result?: unknown; error?: { message: string } };
+export interface CdpEvent {
+	method: string;
+	params?: Record<string, unknown>;
+	sessionId?: string;
+}
+
+/** The reply to one command; `events` are sent right after it, in order. */
+export type CdpHandler = (msg: CdpMessage) => { result?: unknown; error?: { message: string }; events?: CdpEvent[] };
 
 export class FakeCdpServer {
 	readonly received: CdpMessage[] = [];
@@ -57,9 +64,10 @@ export class FakeCdpServer {
 					if (frame.opcode !== 0x1) continue;
 					const msg = JSON.parse(frame.payload.toString("utf8")) as CdpMessage;
 					this.received.push(msg);
-					const reply = this.handle(msg);
+					const { events = [], ...reply } = this.handle(msg);
 					socket.write(textFrame(JSON.stringify({ id: msg.id, ...(msg.sessionId ? { sessionId: msg.sessionId } : {}), ...reply })));
-					// An unsolicited event, which the client must ignore.
+					for (const ev of events) socket.write(textFrame(JSON.stringify(ev)));
+					// An unsolicited event no one listens for, which the client must ignore.
 					socket.write(textFrame(JSON.stringify({ method: "Page.frameNavigated", params: {} })));
 				}
 			});

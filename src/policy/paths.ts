@@ -15,13 +15,23 @@ import { fileURLToPath } from "node:url";
 const UNICODE_SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
 const MAX_SYMLINK_HOPS = 40;
 
-/** Absolute, lexically normalised path as pi's tools resolve it. */
-export function resolveToolPath(input: string, cwd: string, home: string = homedir()): string {
+/**
+ * Absolute, lexically normalised path as pi's tools resolve it, or `null` for a
+ * `file://` URL that names no local file (remote host, encoded `/`, unparseable):
+ * callers must treat that as unresolvable.
+ */
+export function resolveToolPath(input: string, cwd: string, home: string = homedir()): string | null {
 	let p = input.replace(UNICODE_SPACES, " ");
 	if (p.startsWith("@")) p = p.slice(1);
 	if (p === "~") p = home;
 	else if (p.startsWith("~/")) p = join(home, p.slice(2));
-	else if (p.startsWith("file://")) p = fileURLToPath(p);
+	else if (p.startsWith("file://")) {
+		try {
+			p = fileURLToPath(p);
+		} catch {
+			return null;
+		}
+	}
 	return isAbsolute(p) ? resolve(p) : resolve(cwd, p);
 }
 
@@ -29,9 +39,9 @@ export function resolveToolPath(input: string, cwd: string, home: string = homed
  * The file pi's `read` would open: the resolved path, or the first existing
  * look-alike variant it falls back to (macOS screenshot names, NFD, curly quote).
  */
-export function resolveReadToolPath(input: string, cwd: string, home?: string): string {
+export function resolveReadToolPath(input: string, cwd: string, home?: string): string | null {
 	const resolved = resolveToolPath(input, cwd, home);
-	if (existsSync(resolved)) return resolved;
+	if (resolved === null || existsSync(resolved)) return resolved;
 	const amPm = resolved.replace(/ (AM|PM)\./gi, "\u202F$1.");
 	const nfd = resolved.normalize("NFD");
 	const curly = (s: string) => s.replace(/'/g, "\u2019");
@@ -44,7 +54,10 @@ export function resolveReadToolPath(input: string, cwd: string, home?: string): 
 /**
  * Fully symlink-resolved form of an absolute path, whether or not it exists.
  * Returns `null` when it cannot be resolved (symlink loop, permission error):
- * callers must treat that as "outside every root".
+ * callers must treat that as "outside every root", and must never let a write
+ * through to it (it cannot be proven disjoint from a protected path).
+ * Only symlink dereferences count toward `MAX_SYMLINK_HOPS`; walking up through
+ * missing parents does not, so a deep new path still resolves.
  */
 export function realPath(path: string): string | null {
 	return realPathAt(resolve(path), 0);
@@ -67,7 +80,7 @@ function realPathAt(path: string, hops: number): string | null {
 	} catch (err) {
 		if ((err as NodeJS.ErrnoException).code !== "ENOENT") return null;
 	}
-	const realParent = realPathAt(parent, hops + 1);
+	const realParent = realPathAt(parent, hops);
 	return realParent === null ? null : join(realParent, basename(path));
 }
 

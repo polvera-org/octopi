@@ -13,6 +13,8 @@ export interface DecisionFacts {
 	approval: "never" | "ask";
 	/** A write path resolves into a `protectedPaths` entry. */
 	protectedWrite: string | undefined;
+	/** A write path could not be resolved, so it cannot be proven outside `protectedPaths`. */
+	unresolvedWrite: string | undefined;
 	/** A path resolves outside every root (or could not be resolved). */
 	outsideRoots: string | undefined;
 	/** A write path resolves into an `ro` root. */
@@ -26,6 +28,9 @@ const UNTRUSTED_DENIED: ReadonlySet<ToolEffect> = new Set(["exec", "write", "net
 export function decide(policy: Pick<RunPolicy, "permission" | "profile" | "network" | "autonomy">, f: DecisionFacts): Verdict {
 	if (f.effect === undefined) return { kind: "deny", reason: `unknown tool: ${f.tool} is not available in this run` };
 	if (f.protectedWrite !== undefined) return { kind: "deny", reason: `protected path: ${f.tool} may not modify ${f.protectedWrite}` };
+	if (f.unresolvedWrite !== undefined) {
+		return { kind: "deny", reason: `unresolvable path: ${f.tool} may not modify ${f.unresolvedWrite} (it cannot be resolved)` };
+	}
 	if ((f.effect === "exec" || f.effect === "write") && policy.permission === "read") {
 		return { kind: "deny", reason: `read-only run: ${f.tool} is not allowed` };
 	}

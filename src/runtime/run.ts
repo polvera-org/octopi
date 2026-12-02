@@ -239,7 +239,8 @@ class Run {
 				}),
 			},
 		];
-		if (packs) extensions.push({ name: "octopi-packs", factory: (pi) => packs.factory(pi) });
+		// The bridge loads before the packs (pi runs factories in order, awaiting each), so
+		// `appTools` is filled when the packs check their names against it.
 		let bridgeError: unknown;
 		if (tools) {
 			const bridge = createPolvoBridgeExtension({
@@ -256,6 +257,20 @@ class Run {
 						await bridge(pi);
 					} catch (err) {
 						bridgeError = err;
+						throw err;
+					}
+				},
+			});
+		}
+		let packError: PackError | undefined;
+		if (packs) {
+			extensions.push({
+				name: "octopi-packs",
+				factory: (pi) => {
+					try {
+						packs.factory(pi);
+					} catch (err) {
+						if (err instanceof PackError) packError = err;
 						throw err;
 					}
 				},
@@ -305,6 +320,7 @@ class Run {
 				const message = bridgeError instanceof BridgeDiscoveryError ? bridgeError.message : `Polvo tool discovery failed: ${String(bridgeError)}`;
 				throw new RunFailure(EXIT.tools, message);
 			}
+			if (packError !== undefined) throw new RunFailure(EXIT.config, packError.message);
 			const why = created.extensionsResult.errors.map((e) => `${e.path}: ${e.error}`).join("; ") || "the permission gate was not installed";
 			throw new RunFailure(EXIT.internal, `octopi extensions failed to load: ${why}`);
 		}

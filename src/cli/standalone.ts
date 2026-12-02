@@ -10,7 +10,7 @@ import { defaultPackIds, listPackIds } from "../packs/registry.ts";
 import type { RunPolicy } from "../protocol/run-config.ts";
 import { ModelSpecSchema } from "../protocol/run-config.ts";
 import type { ModelSpec } from "../protocol/types.ts";
-import { catalogKey, loadModelCatalog } from "../providers/resolve.ts";
+import { catalogKey, loadModelCatalog, type ModelCatalog, ProviderConfigError } from "../providers/resolve.ts";
 
 /** A bad flag or flag combination (exit 2). */
 export class UsageError extends Error {
@@ -101,10 +101,11 @@ export function openRouterSpec(id: string): ModelSpec {
 
 /**
  * The model for a standalone run: `--model-config`, else `--model` from the
- * catalog, else the catalog default when its key is set, else the first
- * catalog model whose API key is in the environment.
+ * catalog, else the catalog default when it is usable (its key is set, or it
+ * needs none), else the first catalog model whose API key is in the environment.
+ * The catalog is the default one merged with `<agentDir>/models.json`, when given.
  */
-export function chooseModel(flags: { model?: string; "model-config"?: string }, env: NodeJS.ProcessEnv = process.env): ModelSpec {
+export function chooseModel(flags: { model?: string; "model-config"?: string }, env: NodeJS.ProcessEnv = process.env, agentDir?: string): ModelSpec {
 	if (flags["model-config"]) {
 		const spec = readModelConfig(flags["model-config"]);
 		if (flags.model && flags.model !== catalogKey(spec)) {
@@ -112,7 +113,7 @@ export function chooseModel(flags: { model?: string; "model-config"?: string }, 
 		}
 		return spec;
 	}
-	const catalog = loadModelCatalog();
+	const catalog = standaloneCatalog(agentDir);
 	if (flags.model) {
 		const found = catalog.models.find((m) => catalogKey(m) === flags.model);
 		if (found) return found;
@@ -121,8 +122,17 @@ export function chooseModel(flags: { model?: string; "model-config"?: string }, 
 	}
 	const hasKey = (m: ModelSpec) => m.auth.kind === "env" && Boolean(env[m.auth.name]);
 	const def = catalog.models.find((m) => catalogKey(m) === catalog.default);
-	const pick = def && hasKey(def) ? def : catalog.models.find(hasKey);
+	const pick = def && (hasKey(def) || def.auth.kind === "none") ? def : catalog.models.find(hasKey);
 	if (pick) return pick;
 	if (env.OPENROUTER_API_KEY) throw new UsageError("OPENROUTER_API_KEY is set: choose a model with --model openrouter/<vendor>/<model>");
 	throw new UsageError(`no model available: set one of ${STANDARD_KEYS.join(", ")}, or pass --model-config <file>`);
+}
+
+function standaloneCatalog(agentDir: string | undefined): ModelCatalog {
+	try {
+		return loadModelCatalog(agentDir === undefined ? undefined : join(agentDir, "models.json"));
+	} catch (err) {
+		if (err instanceof ProviderConfigError) throw new UsageError(err.message);
+		throw err;
+	}
 }
