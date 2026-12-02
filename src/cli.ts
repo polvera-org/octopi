@@ -2,13 +2,15 @@
 /**
  * `octopi` entry point: a thin dispatcher. Each subcommand lives in
  * `src/cli/<name>.ts` and is imported only when used (so `probe` never loads
- * pi). `tui` (the default) and `exec` arrive with M2b.
+ * pi). No command, or a first argument that is an option, starts the TUI.
  */
 import { octopiVersion } from "./runtime/version.ts";
 
-const USAGE = `usage: octopi <command> [options]
+const USAGE = `usage: octopi [command] [options]
 
 commands:
+  tui (default)                           interactive terminal UI (octopi tui --help)
+  exec "<prompt>"                         one prompt, answer on stdout (octopi exec --help)
   run --config <path>                     one Polvo run (octopi/1 JSONL on stdin/stdout)
   probe [--json]                          versions: octopi, protocol, pi, node
   models [--json] [--user-models <path>]  the model catalog
@@ -21,13 +23,12 @@ options:
 type Command = (args: string[]) => Promise<number>;
 
 const COMMANDS: Record<string, () => Promise<Command>> = {
+	tui: async () => (await import("./cli/tui.ts")).tuiCommand,
+	exec: async () => (await import("./cli/exec.ts")).execCommand,
 	run: async () => (await import("./cli/run.ts")).runCommand,
 	probe: async () => (await import("./cli/probe.ts")).probeCommand,
 	models: async () => (await import("./cli/models.ts")).modelsCommand,
 };
-
-/** Subcommands of the next slice (M2b): recognised, not yet available. */
-const PLANNED = new Set(["tui", "exec"]);
 
 async function main(argv: string[]): Promise<number> {
 	const [command, ...args] = argv;
@@ -39,11 +40,8 @@ async function main(argv: string[]): Promise<number> {
 		process.stdout.write(USAGE);
 		return 0;
 	}
-	if (command === undefined || PLANNED.has(command)) {
-		process.stderr.write(`octopi: ${command ?? "tui"} is not available yet\n\n${USAGE}`);
-		return 2;
-	}
-	const load = COMMANDS[command];
+	if (command === undefined || command.startsWith("-")) return (await COMMANDS.tui!())(argv);
+	const load = Object.hasOwn(COMMANDS, command) ? COMMANDS[command] : undefined;
 	if (!load) {
 		process.stderr.write(`octopi: unknown command ${JSON.stringify(command)}\n\n${USAGE}`);
 		return 2;

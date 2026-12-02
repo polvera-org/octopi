@@ -17,6 +17,8 @@ import { mkdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import type { AgentSession, AgentSessionEvent, ExtensionFactory, InlineExtension, PromptOptions } from "@earendil-works/pi-coding-agent";
 import { BridgeDiscoveryError, createPolvoBridgeExtension } from "../extension/polvo-bridge/index.ts";
+import type { PackTool } from "../packs/interface.ts";
+import { createPacksExtension, PackError, type PacksExtension } from "../packs/registry.ts";
 import { createGate, type GateEvent } from "../policy/gate.ts";
 import { parseRunConfig, type RunConfigV1, type RunPolicy } from "../protocol/run-config.ts";
 import type { OutboundFrame, StepKind } from "../protocol/types.ts";
@@ -71,6 +73,7 @@ export async function runOnce(opts: RunOptions): Promise<number> {
 		if (!(err instanceof RunFailure)) process.stderr.write(`octopi: ${err instanceof Error ? (err.stack ?? err.message) : String(err)}\n`);
 		return code;
 	} finally {
+		await run.disposePacks();
 		run.dispose();
 	}
 }
@@ -82,6 +85,7 @@ class Run {
 	private readonly cleanups: Array<() => void> = [];
 	private readonly streams = new Map<string, TextStreamRedactor>();
 	private session: AgentSession | undefined;
+	private packs: PacksExtension | undefined;
 	private sessionFile: string | undefined;
 	private aborting = false;
 	private settleTimer: NodeJS.Timeout | undefined;
@@ -93,6 +97,11 @@ class Run {
 	constructor(opts: RunOptions) {
 		this.opts = opts;
 		this.now = opts.now ?? Date.now;
+	}
+
+	/** Pack `dispose` (browser processes, temp files): after the result, before the session closes. */
+	async disposePacks(): Promise<void> {
+		await this.packs?.disposeAll();
 	}
 
 	dispose(): void {
@@ -123,7 +132,6 @@ class Run {
 		const agentDir = join(runDir, "agent");
 		const prompt = buildPrompt(cfg);
 		const skills = summary ? { dir: join(runDir, "skills"), skills: [] } : prepareSkills(cfg, runDir);
-		if (cfg.packs.length > 0) throw new RunFailure(EXIT.config, `capability packs are not available yet: ${cfg.packs.map((p) => p.id).join(", ")}`);
 		const tools = summary ? null : cfg.tools;
 		if (tools && !secrets.mcpToken) throw new RunFailure(EXIT.config, "the run has Polvo tools, but the init frame carried no mcpToken");
 		try {
@@ -158,6 +166,8 @@ class Run {
 			hardBudget: cfg.hardBudget,
 		});
 		const appTools = new Set<string>();
+		const packStepKinds = new Map<string, StepKind>();
+		const packs = summary || cfg.packs.length === 0 ? undefined : this.loadPacks(cfg, runDir, appTools, packStepKinds);
 		const writeOldTexts = new Map<string, string | undefined>();
 		const editInputs = new Map<string, unknown>();
 		const onGateEvent = (e: GateEvent) => {
@@ -169,6 +179,7 @@ class Run {
 			cwd: cfg.cwd,
 			policy: withSkillsRoot(cfg.policy, skills),
 			appTools,
+			...(packs ? { packTools: packs.tools } : {}),
 			...(skills.skills.length > 0 ? { skillsDir: skills.dir } : {}),
 			broker: { ask: (req, signal) => host.askPermission(req, signal) },
 			emit: onGateEvent,
@@ -178,7 +189,7 @@ class Run {
 			cwd: cfg.cwd,
 			modelContextWindow: cfg.model.contextWindow,
 			appToolNames: appTools,
-			packStepKinds: new Map<string, StepKind>(),
+			packStepKinds,
 			...(skills.skills.length > 0 ? { skillsDir: skills.dir } : {}),
 			blockedReasons: gate.blocked,
 			writeOldTexts,
@@ -228,6 +239,7 @@ class Run {
 				}),
 			},
 		];
+		if (packs) extensions.push({ name: "octopi-packs", factory: (pi) => packs.factory(pi) });
 		let bridgeError: unknown;
 		if (tools) {
 			const bridge = createPolvoBridgeExtension({
@@ -334,6 +346,32 @@ class Run {
 		}
 		await this.done;
 		return EXIT.ok;
+	}
+
+	private loadPacks(cfg: RunConfigV1, runDir: string, appTools: ReadonlySet<string>, stepKinds: Map<string, StepKind>): PacksExtension {
+		const { host, redactor } = this.opts;
+		try {
+			this.packs = createPacksExtension({
+				packs: cfg.packs,
+				ctx: {
+					cwd: cfg.cwd,
+					runDir,
+					policy: cfg.policy,
+					signal: this.abortSignal(),
+					log: (message) => {
+						// Nothing may follow the result frame: late pack logs go to stderr.
+						if (this.resultSent) process.stderr.write(redactor.text(`octopi: ${message}\n`));
+						else host.emit({ type: "log", level: "info", code: "pack", message });
+					},
+				},
+				reservedNames: appTools,
+				onRegistered: (name: string, tool: PackTool) => stepKinds.set(name, tool.stepKind),
+			});
+		} catch (err) {
+			if (err instanceof PackError) throw new RunFailure(EXIT.config, err.message);
+			throw err;
+		}
+		return this.packs;
 	}
 
 	private async resolveModel(sdk: PiSdk, cfg: RunConfigV1, secrets: InitSecrets, agentDir: string) {

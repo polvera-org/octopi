@@ -354,3 +354,44 @@ describe("octopi run: limits", () => {
 		expect(llm.requests).toHaveLength(0);
 	});
 });
+
+describe("octopi run: capability packs (RunConfigV1.packs)", () => {
+	it("an unknown pack is a config error (exit 2)", async () => {
+		const cfg = sandbox.config(llm.baseUrl);
+		cfg.packs = [{ id: "teleport" }];
+		sandbox.writeConfig(cfg);
+		const out = await runOctopi(sandbox);
+		expect(out.code).toBe(2);
+		expect(out.frames).toEqual([{ type: "error", fatal: true, message: expect.stringContaining('unknown pack "teleport"') }]);
+	});
+
+	it("pack tools are declared, gated, mapped as web steps, and their failures reach the model", async () => {
+		const port = await closedPort();
+		llm.enqueue(
+			{ kind: "tool_calls", calls: [{ id: "b1", name: "browser_text", arguments: {} }] },
+			{ kind: "tool_calls", calls: [{ id: "b2", name: "browser_eval", arguments: { expression: "1" } }] },
+			{ kind: "text", deltas: ["no browser"] },
+		);
+		const cfg = sandbox.config(llm.baseUrl);
+		cfg.packs = [{ id: "browser", options: { cdpUrl: `http://127.0.0.1:${port}` } }];
+		sandbox.writeConfig(cfg);
+
+		const out = await runOctopi(sandbox, { onPermission: (f) => (f.tool === "browser_eval" ? "deny" : undefined) });
+		expect(out.code, out.stderr).toBe(0);
+		expect(llm.requests[0]!.body.tools!.map((t) => t.function.name)).toEqual(expect.arrayContaining(["browser_navigate", "browser_text", "browser_eval"]));
+		expect(systemPromptOf(llm.requests[0]!)).toContain("Browser tools drive a real Chromium tab");
+		expect(toolStarts(out.frames).map((s) => [s.name, s.stepKind])).toEqual([
+			["browser_text", "web"],
+			["browser_eval", "web"],
+		]);
+		const [text, evalEnd] = toolEnds(out.frames);
+		// Approval "never": it ran, and could not reach the browser.
+		expect(text).toMatchObject({ ok: false });
+		expect(text!.blocked).toBeUndefined();
+		// Approval "ask" with no autonomy: the host was asked, and declined.
+		expect(out.frames.some((f) => f.type === "permission_request" && f.tool === "browser_eval")).toBe(true);
+		expect(evalEnd).toMatchObject({ ok: false, blocked: { reason: "browser_eval was declined by the owner" } });
+		expect(contentText(llm.requests[1]!.body.messages.at(-1)!.content)).toMatch(/^cannot reach the browser\x27s DevTools address http:\/\/127\.0\.0\.1:\d+: ECONNREFUSED/);
+		expect(resultOf(out.frames)).toBeDefined();
+	});
+});
