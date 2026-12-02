@@ -445,6 +445,16 @@ describe("result", () => {
 		expect(frames.at(-1)).toMatchObject({ ok: false, stopReason: "budget", text: "t" });
 	});
 
+	it("does not count a turn pi starts after a limit stopped the run (no turn frame, numTurns unchanged)", () => {
+		const limit = { type: "limit_reached", stopReason: "max_turns" };
+		const { frames } = run([turnStart, ...reply("a", "toolUse"), turnStart, ...reply("b", "toolUse"), limit, turnStart, msgEnd(assistant("", "aborted")), settled(true)]);
+		expect(frames.filter((f) => f.type === "turn")).toEqual([
+			{ type: "turn", n: 1 },
+			{ type: "turn", n: 2 },
+		]);
+		expect(frames.at(-1)).toMatchObject({ ok: false, stopReason: "max_turns", numTurns: 2 });
+	});
+
 	it("finishes on settle_timeout when pi never settles", () => {
 		const { frames } = run([turnStart, msgStart(assistant("")), delta("par"), { type: "settle_timeout" }, settled(), ...reply("late")]);
 		expect(frames.at(-1)).toMatchObject({ type: "result", stopReason: "cancelled" });

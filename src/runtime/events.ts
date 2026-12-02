@@ -144,6 +144,9 @@ export function mapEvent(state: MapperState, input: MapperInput, env: MapperEnv)
 			return none;
 
 		case "turn_start": {
+			// A limit already stopped the run: pi may still open the next turn before its abort lands,
+			// but that turn never reaches the model and does not count.
+			if (state.limit) return none;
 			const turn = state.turn + 1;
 			return { state: { ...state, turn, messagesInTurn: 0, messageId: undefined }, frames: [{ type: "turn", n: turn }] };
 		}
